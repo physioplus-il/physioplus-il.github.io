@@ -68,7 +68,16 @@ h2 { font-size:19px; margin:4px 0 10px; }
   <!-- Patient list -->
   <section id="vList" class="hidden">
     <div id="list"></div>
-    <button class="secondary" id="btnNew">+ מטופל חדש</button>
+    <button class="primary" id="btnFromRef">+ מטופל חדש מהפניה</button>
+    <div style="height:8px"></div>
+    <button class="secondary" id="btnNew">+ מטופל חדש (הקלדה ידנית)</button>
+  </section>
+
+  <!-- Pick referral -->
+  <section id="vRefs" class="hidden">
+    <h2>בחר הפניה</h2>
+    <div class="muted" style="margin-bottom:10px">קבצי PDF שמתחילים ב"הפניה" בתיקייה "אגף השיקום תיקי מטופלים"</div>
+    <div id="refList"></div>
   </section>
 
   <!-- New / edit patient -->
@@ -165,7 +174,7 @@ const ROWS_PER_PAGE = 15;
 // ---------- Helpers ----------
 const $ = id => document.getElementById(id);
 function show(view) {
-  for (const v of ["vLogin","vList","vEdit","vPatient"]) $(v).classList.toggle("hidden", v !== view);
+  for (const v of ["vLogin","vList","vEdit","vPatient","vRefs"]) $(v).classList.toggle("hidden", v !== view);
   $("btnBack").classList.toggle("hidden", view === "vList" || view === "vLogin");
   window.scrollTo(0,0);
 }
@@ -260,14 +269,16 @@ function renderList() {
 const FIELDS = { last:"f_last", first:"f_first", id:"f_id", file:"f_file", street:"f_street", city:"f_city",
   zip:"f_zip", phone:"f_phone", ref:"f_ref", refdate:"f_refdate", approved:"f_approved", valid:"f_valid",
   district:"f_district", type:"f_type" };
-let editing = null;
-function openEdit(p) {
-  editing = p;
+let editing = null, referral = null;
+function openEdit(p, prefill, ref) {
+  editing = p; referral = ref || null;
   $("editTitle").textContent = p ? "עריכת פרטים" : "מטופל חדש";
   for (const [k,id] of Object.entries(FIELDS)) {
-    $(id).value = p ? (p.data[k] ?? "") : ({approved:"24", district:"חיפה", type:"פיזיותרפיה"}[k] || "");
+    const def = {approved:"24", district:"חיפה", type:"פיזיותרפיה"}[k] || "";
+    $(id).value = p ? (p.data[k] ?? "") : ((prefill && prefill[k]) || def);
   }
-  show("vEdit"); msg("");
+  show("vEdit");
+  if (prefill) msg("הפרטים מולאו מההפניה " + (ref ? "\"" + ref.name + "\"" : "") + ". בדוק ואשר.", "info"); else msg("");
 }
 async function saveEdit() {
   const d = editing ? { ...editing.data } : { visits: [] };
@@ -277,11 +288,93 @@ async function saveEdit() {
   $("btnSaveEdit").disabled = true; msg("שומר…");
   try {
     await saveAll({ folder, data:d });
-    msg("נשמר. הדוח נוצר בתיקייה \"" + folder + "\".", "ok");
+    let note = "";
+    if (referral) {
+      try { await moveToFolder(referral.id, ROOT + "/" + folder); note = " ההפניה הועברה לתיקייה."; }
+      catch { note = " (את ההפניה לא הצלחתי להעביר — אפשר להעביר ידנית.)"; }
+      referral = null;
+    }
+    msg("נשמר. הדוח נוצר בתיקייה \"" + folder + "\"." + note, "ok");
     await loadList();
     const p = patients.find(x => x.folder === folder); if (p) openPatient(p);
   } catch (e) { msg(e.message, "err"); }
   $("btnSaveEdit").disabled = false;
+}
+
+// ---------- New patient from referral ----------
+async function moveToFolder(itemId, folderPath) {
+  const r = await graph(itemPath(folderPath) + "?$select=id");
+  const f = await r.json();
+  await graph("/me/drive/items/" + itemId + "?@microsoft.graph.conflictBehavior=rename", {
+    method:"PATCH", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ parentReference: { id: f.id } })
+  });
+}
+async function showReferrals() {
+  show("vRefs"); msg("מחפש הפניות…");
+  const list = $("refList"); list.innerHTML = "";
+  const r = await graph(itemPath(ROOT) + ":/children?$select=id,name,file,lastModifiedDateTime&$top=500");
+  const items = r ? (await r.json()).value : [];
+  const refs = items.filter(i => i.file && /^הפניה/.test(i.name) && /\.pdf$/i.test(i.name))
+                    .sort((a,b) => b.lastModifiedDateTime.localeCompare(a.lastModifiedDateTime));
+  msg("");
+  if (!refs.length) { const c = document.createElement("div"); c.className = "card muted";
+    c.textContent = "לא נמצאו קבצי הפניה. שמור את ההפניה בתיקייה \"אגף השיקום תיקי מטופלים\" בשם שמתחיל ב\"הפניה\"."; list.appendChild(c); return; }
+  for (const it of refs) {
+    const c = document.createElement("div"); c.className = "card patient";
+    const nm = document.createElement("div"); nm.className = "name"; nm.textContent = it.name.replace(/\.pdf$/i, "");
+    c.appendChild(nm); c.onclick = () => fromReferral(it); list.appendChild(c);
+  }
+}
+async function fromReferral(it) {
+  msg("קורא את ההפניה…");
+  try {
+    const r = await graph("/me/drive/items/" + it.id + "/content");
+    const fields = await parseReferral(await r.arrayBuffer());
+    if (!fields.last && !fields.ref) { msg("לא הצלחתי לקרוא את ההפניה (אולי היא סרוקה). אפשר למלא ידנית.", "err"); openEdit(null, null, it); return; }
+    openEdit(null, fields, it);
+  } catch (e) { msg("שגיאה בקריאת ההפניה: " + e.message, "err"); }
+}
+let pdfjsLib = null;
+async function parseReferral(buf) {
+  if (!pdfjsLib) {
+    pdfjsLib = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs");
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+  }
+  const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+  const tc = await (await doc.getPage(1)).getTextContent();
+  const rows = {};
+  for (const i of tc.items) { if (!i.str.trim()) continue; const y = Math.round(i.transform[5]); (rows[y] ||= []).push({ x:i.transform[4], r:i.transform[4]+i.width, s:i.str }); }
+  const lines = Object.keys(rows).map(Number).sort((a,b)=>b-a).map(y => {
+    const it = rows[y].sort((a,b) => b.x - a.x), cols = []; let cur = null, prev = null;
+    for (const k of it) {
+      const gap = prev ? prev.x - k.r : 0;
+      if (!cur || gap > 15) { cur = { text:"", l:k.x, r:k.r }; cols.push(cur); }
+      else if (gap > 1) cur.text += " ";
+      cur.text += k.s; cur.l = Math.min(cur.l, k.x); prev = k;
+    }
+    cols.forEach(c => c.c = (c.l + c.r) / 2);
+    return { cols, text: cols.map(c => c.text).join(" ") };
+  });
+  const grab = (re, rx) => { const l = lines.find(l => re.test(l.text)); const m = l && l.text.match(rx); return m ? m[1] : ""; };
+  const out = {};
+  out.ref = grab(/מספר הפנייה/, /מספר הפנייה\s*:?\s*(\d{6,})/);
+  out.refdate = grab(/תאריך\s*:/, /תאריך\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  out.district = grab(/מחוז שיקום/, /מחוז שיקום\s*:\s*(\S+)/);
+  out.approved = grab(/כמות טיפולים/, /עד\s*(\d+)/);
+  out.valid = grab(/בתוקף/, /עד\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  function table(headRe, map) {
+    const i = lines.findIndex(l => headRe.test(l.text)); if (i < 0 || !lines[i+1]) return;
+    const head = lines[i].cols;
+    for (const v of lines[i+1].cols) {
+      let best = null, bd = 1e9;
+      for (const h of head) { const d = Math.abs(h.c - v.c); if (d < bd) { bd = d; best = h; } }
+      for (const [label, key] of map) if (best && best.text.replace(/\s/g,"").includes(label)) out[key] = v.text.trim();
+    }
+  }
+  table(/שם משפחה\s+שם פרטי/, [["שםמשפחה","last"],["שםפרטי","first"],["מספרתיק","file"],["תעודתזהות","id"]]);
+  table(/רחוב\s+יישוב/, [["רחוב","street"],["יישוב","city"],["מיקוד","zip"],["טלפון","phone"]]);
+  if (/^0+$/.test(out.zip || "")) out.zip = "";
+  return out;
 }
 
 // ---------- Patient screen ----------
@@ -474,6 +567,7 @@ $("btnLogin").onclick = () => msalApp.loginRedirect({ scopes: SCOPES });
 $("btnLogout").onclick = () => msalApp.logoutRedirect({ account });
 $("btnBack").onclick = () => { loadList().catch(e => msg(e.message, "err")); };
 $("btnNew").onclick = () => openEdit(null);
+$("btnFromRef").onclick = () => { showReferrals().catch(e => msg(e.message, "err")); };
 $("btnSaveEdit").onclick = saveEdit;
 $("btnEditDetails").onclick = () => openEdit(current);
 $("btnClear").onclick = () => pad1.clear();
