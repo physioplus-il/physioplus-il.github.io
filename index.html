@@ -391,10 +391,10 @@ async function parseReferral(buf) {
     cols.forEach(c => c.c = (c.l + c.r) / 2);
     return { cols, text: cols.map(c => c.text).join(" ") };
   });
-  const grab = (re, rx) => { const l = lines.find(l => re.test(l.text)); const m = l && l.text.match(rx); return m ? m[1] : ""; };
+  const grab = (re, rx) => { const l = lines.find(l => re.test(l.text) && rx.test(l.text)); const m = l && l.text.match(rx); return m ? m[1] : ""; };
   const out = {};
-  out.ref = grab(/מספר הפנייה/, /מספר הפנייה\s*:?\s*(\d{6,})/);
-  out.refdate = grab(/תאריך\s*:/, /תאריך\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  out.ref = grab(/מספר\s*ה?פני/, /(\d{6,})/) || grab(/^\s*9\d{8,}\s*$/, /(\d{9,})/);
+  out.refdate = grab(/תאריך/, /(\d{1,2}\/\d{1,2}\/\d{4})/);
   out.district = grab(/מחוז שיקום/, /מחוז שיקום\s*:\s*(\S+)/);
   out.approved = grab(/כמות טיפולים/, /עד\s*(\d+)/);
   out.valid = grab(/בתוקף/, /עד\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
