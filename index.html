@@ -171,7 +171,7 @@ const TENANT_ID = "73693f53-f1a6-4616-8272-ac5ce97310f3";
 const ROOT = "אביב/עסק/אגף השיקום תיקי מטופלים";
 const DATA_FILE = "דוח-נתונים.json";
 const THERAPIST = "אביב ספושניק";
-const DISTRICT_ADDR = { "חיפה": ["רח' דוד המלך 44, חיפה", "03-7776777"] };
+const DISTRICT_ADDR = { "חיפה": ["רח' דוד המלך 44, חיפה", "03-7776777"], "דן": ["דרך יעקב דורי ת.ד. 928, קרית אונו", "03-7776777"] };
 const SCOPES = ["User.Read", "Files.ReadWrite"];
 const ROWS_PER_PAGE = 15;
 
@@ -233,7 +233,7 @@ async function writeFile(path, body, type) {
 // ---------- Data model ----------
 // One JSON per patient folder: patient details + reports[] (one report per referral / month)
 const P_KEYS = ["last","first","id","file","street","city","zip","phone","district","type"];
-const R_KEYS = ["ref","refdate","approved","valid"];
+const R_KEYS = ["ref","refdate","approved","valid","district"];
 function dateVal(s) { const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s||""); return m ? new Date(+m[3], m[2]-1, +m[1]).getTime() : 0; }
 function monthTag(r) { const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(r.refdate||""); return m ? m[2].padStart(2,"0") + "-" + m[3] : ""; }
 function migrate(d) {
@@ -321,7 +321,8 @@ async function createFromReferral(f, buf, src) {
     if (dup >= 0) { await loadList(); openPatient(patients.find(x => x.folder === p.folder) || p, dup);
       msg("ההפניה " + f.ref + " כבר קיימת אצל " + folderName(d) + ". פתחתי את הדוח שלה.", "err"); return; }
   }
-  const r = { ref:f.ref||"", refdate:f.refdate||"", approved:f.approved||"", valid:f.valid||"", visits:[] };
+  const r = { ref:f.ref||"", refdate:f.refdate||"", approved:f.approved||"", valid:f.valid||"", visits:[],
+              title:f.title||"", distAddr:f.distAddr||"", distPhone:f.distPhone||"", district:f.district||d.district };
   r.pdf = newPdfName(d, r);
   d.reports.push(r); migrate(d);
   msg("יוצר תיקייה ודוח…");
@@ -377,39 +378,60 @@ async function parseReferral(buf) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/pdf.worker.min.mjs";
   }
   const doc = await pdfjsLib.getDocument({ data: buf }).promise;
-  const tc = await (await doc.getPage(1)).getTextContent();
-  const rows = {};
-  for (const i of tc.items) { if (!i.str.trim()) continue; const y = Math.round(i.transform[5]); (rows[y] ||= []).push({ x:i.transform[4], r:i.transform[4]+i.width, s:i.str }); }
-  const lines = Object.keys(rows).map(Number).sort((a,b)=>b-a).map(y => {
-    const it = rows[y].sort((a,b) => b.x - a.x), cols = []; let cur = null, prev = null;
-    for (const k of it) {
-      const gap = prev ? prev.x - k.r : 0;
-      if (!cur || gap > 15) { cur = { text:"", l:k.x, r:k.r }; cols.push(cur); }
-      else if (gap > 1) cur.text += " ";
-      cur.text += k.s; cur.l = Math.min(cur.l, k.x); prev = k;
-    }
-    cols.forEach(c => c.c = (c.l + c.r) / 2);
-    return { cols, text: cols.map(c => c.text).join(" ") };
-  });
-  const grab = (re, rx) => { const l = lines.find(l => re.test(l.text) && rx.test(l.text)); const m = l && l.text.match(rx); return m ? m[1] : ""; };
+  async function pageLines(n) {
+    const tc = await (await doc.getPage(n)).getTextContent();
+    const rows = {};
+    for (const i of tc.items) { if (!i.str.trim()) continue; const y = Math.round(i.transform[5]); (rows[y] ||= []).push({ x:i.transform[4], r:i.transform[4]+i.width, s:i.str }); }
+    return Object.keys(rows).map(Number).sort((a,b)=>b-a).map(y => {
+      const it = rows[y].sort((a,b) => b.x - a.x), cols = []; let cur = null, prev = null;
+      for (const k of it) {
+        const gap = prev ? prev.x - k.r : 0;
+        if (!cur || gap > 15) { cur = { toks:[], l:k.x, r:k.r }; cols.push(cur); }
+        cur.toks.push({ k, gap }); cur.l = Math.min(cur.l, k.x); prev = k;
+      }
+      for (const c of cols) {
+        const heb = c.toks.some(t => /[\u0590-\u05FF]/.test(t.k.s));
+        const toks = heb ? c.toks : [...c.toks].reverse();   // numbers / phones read left-to-right
+        c.text = toks.map((t, i) => (i && (heb ? t.gap : toks[i-1].gap) > 1 ? " " : "") + t.k.s).join("").replace(/\s+/g, " ").trim();
+        c.c = (c.l + c.r) / 2;
+      }
+      return { cols, text: cols.map(c => c.text).join(" ") };
+    });
+  }
+  const lines = await pageLines(1);
+  const DATE = /(\d{1,2})[./](\d{1,2})[./](\d{4})/;
+  const fmt = m => m ? m[1].padStart(2,"0") + "/" + m[2].padStart(2,"0") + "/" + m[3] : "";
+  const find = (re, rx) => lines.find(l => re.test(l.text) && (!rx || rx.test(l.text)));
+  const grab = (re, rx) => { const l = find(re, rx); const m = l && l.text.match(rx); return m ? m[1] : ""; };
   const out = {};
-  out.ref = grab(/מספר\s*ה?פני/, /(\d{6,})/) || grab(/^\s*9\d{8,}\s*$/, /(\d{9,})/);
-  out.refdate = grab(/תאריך/, /(\d{1,2}\/\d{1,2}\/\d{4})/);
-  out.district = grab(/מחוז שיקום/, /מחוז שיקום\s*:\s*(\S+)/);
-  out.approved = grab(/כמות טיפולים/, /עד\s*(\d+)/);
-  out.valid = grab(/בתוקף/, /עד\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  out.ref = grab(/(מספר|מס['׳])\s*ה?פני/, /(\d{9,})/) || grab(/^\s*\d{11,}\s*$/, /(\d{11,})/);
+  { const l = find(/תאריך/, DATE); out.refdate = l ? fmt(l.text.match(DATE)) : ""; }
+  { const i = lines.findIndex(l => /מחוז שיקום/.test(l.text));
+    if (i >= 0) out.district = lines[i].cols[0].text.replace(/.*מחוז שיקום\s*:?\s*/, "").trim();
+    if (i >= 0 && lines[i+1]) out.distAddr = lines[i+1].cols[0].text.replace(/\s+,/g, ",");
+    const t = lines.find(l => /טלפון/.test(l.text) && /0\d-?\d{7}/.test(l.cols[0].text));
+    if (t) { const m = t.cols[0].text.match(/(0\d-?\d{7})/); if (m) out.distPhone = m[1]; } }
+  out.approved = grab(/כמות טיפולים/, /עד\s*(\d+)/) || grab(/כמות\s*:/, /כמות\s*:\s*(\d+)\s*טיפולים/);
+  { const l = find(/בתוקף|החל מ/, DATE);
+    if (l) { const all = [...l.text.matchAll(/(\d{1,2})[./](\d{1,2})[./](\d{4})/g)]; out.valid = fmt(all[all.length-1]); } }
   function table(headRe, map) {
     const i = lines.findIndex(l => headRe.test(l.text)); if (i < 0 || !lines[i+1]) return;
     const head = lines[i].cols;
     for (const v of lines[i+1].cols) {
       let best = null, bd = 1e9;
       for (const h of head) { const d = Math.abs(h.c - v.c); if (d < bd) { bd = d; best = h; } }
-      for (const [label, key] of map) if (best && best.text.replace(/\s/g,"").includes(label)) out[key] = v.text.trim();
+      const ht = best ? best.text.replace(/\s/g,"") : "";
+      for (const [labels, key] of map) if (labels.some(lb => ht.includes(lb)) && !out[key]) out[key] = v.text.trim();
     }
   }
-  table(/שם משפחה\s+שם פרטי/, [["שםמשפחה","last"],["שםפרטי","first"],["מספרתיק","file"],["תעודתזהות","id"]]);
-  table(/רחוב\s+יישוב/, [["רחוב","street"],["יישוב","city"],["מיקוד","zip"],["טלפון","phone"]]);
+  table(/שם משפחה\s+שם פרטי/, [[["שםמשפחה"],"last"],[["שםפרטי"],"first"],[["מספרתיק","מ.ת"],"file"],[["תעודתזהות","מ.ז","ת.ז"],"id"]]);
+  table(/רחוב\s+י?ישוב/, [[["רחוב"],"street"],[["ישוב"],"city"],[["מיקוד"],"zip"],[["טלפון"],"phone"]]);
   if (/^0+$/.test(out.zip || "")) out.zip = "";
+  if (out.phone) out.phone = out.phone.replace(/\s*-\s*/g, "-");
+  if (doc.numPages > 1) {
+    const l2 = (await pageLines(2)).find(l => /ביצוע טיפולים/.test(l.text));
+    if (l2) out.title = l2.text.replace(/\s*-\s*/g, " - ").replace(/\s+/g, " ").trim();
+  }
   return out;
 }
 
@@ -571,7 +593,7 @@ async function drawPage(d, page, pages) {
   const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0,0,W,H);
   const R = W - M, L = M;
   // header
-  const addr = DISTRICT_ADDR[d.district] || ["", ""];
+  const addr = DISTRICT_ADDR[d.district] || [d.distAddr || "", d.distPhone || ""];
   txt(ctx, "משרד הביטחון", R, 120, { size:25, bold:true });
   txt(ctx, "מחוז שיקום: " + (d.district||""), R, 155);
   if (addr[0]) txt(ctx, addr[0], R, 188);
@@ -580,8 +602,9 @@ async function drawPage(d, page, pages) {
   field(ctx, "תאריך:", d.refdate, L + 420, 160, 230);
   if (pages > 1) txt(ctx, "עמוד " + (page+1) + " מתוך " + pages, L, 221, { size:18, align:"left", color:"#555" });
   // title
-  const title = 'דו"ח ביצוע טיפולים - טיפול פיזיותרפיה - המשך טיפול';
-  const tw = txt(ctx, title, W/2, 300, { size:30, bold:true, align:"center" });
+  const title = d.title || 'דו"ח ביצוע טיפולים - טיפול פיזיותרפיה - המשך טיפול';
+  let ts = 30; ctx.font = "bold 30px " + FONT; while (ts > 18 && ctx.measureText(title).width * ts / 30 > R - L) ts--;
+  const tw = txt(ctx, title, W/2, 300, { size:ts, bold:true, align:"center" });
   ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(W/2 - tw/2, 308); ctx.lineTo(W/2 + tw/2, 308); ctx.stroke();
   // patient details
   txt(ctx, "פרטי הזכאי/ת:", R, 370, { bold:true });
@@ -595,7 +618,8 @@ async function drawPage(d, page, pages) {
   cells.forEach(([lab, val], i) => {
     const x = R - cw*(i%4) - 12, y = top + rh*Math.floor(i/4) + 40;
     const lw = txt(ctx, lab, x, y, { bold:true });
-    if (val) txt(ctx, val, x - lw - 10, y, { color:"#0b3d91", bold:true });
+    if (val) { let vs = 22; ctx.font = "bold 22px " + FONT; while (vs > 13 && ctx.measureText(val).width * vs / 22 > cw - lw - 34) vs--;
+      txt(ctx, val, x - lw - 10, y, { color:"#0b3d91", bold:true, size:vs }); }
   });
   // visits table
   const tTop = 560, hh = 46, rowH = 50;
