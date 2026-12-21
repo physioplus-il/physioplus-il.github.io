@@ -495,7 +495,7 @@ function openPatient(p, idx) {
   $("pMeta").textContent = "ת.ז. " + (d.id||"") + " · פנייה " + (r.ref||"") + " · " + (r.visits||[]).length + " מתוך " + (r.approved||"?") + " טיפולים" + (r.valid ? " · בתוקף עד " + r.valid : "");
   const sel = $("reportSel"); sel.innerHTML = "";
   d.reports.forEach((x, i) => { const o = document.createElement("option"); o.value = i;
-    o.textContent = (monthTag(x) || "ללא תאריך") + " · פנייה " + (x.ref||"-") + " · " + (x.visits||[]).length + "/" + (x.approved||"?");
+    o.textContent = (x.sub || "ללא חודש") + " · פנייה " + (x.ref||"-") + " · " + (x.visits||[]).length + " טיפולים";
     sel.appendChild(o); });
   sel.value = curIdx;
   $("reportWrap").classList.toggle("hidden", d.reports.length < 2);
