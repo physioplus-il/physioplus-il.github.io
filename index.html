@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b3d91">
+<title>דוחות אגף השיקום</title>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+:root { --blue:#0b3d91; --bg:#f4f6fa; --line:#d5dbe5; --muted:#667085; --ok:#1a7f37; --err:#b42318; }
+* { box-sizing:border-box; }
+body { margin:0; font-family: -apple-system, "Segoe UI", Arial, sans-serif; background:var(--bg); color:#111; font-size:16px; }
+header { background:var(--blue); color:#fff; padding:14px 16px; display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:5; }
+header h1 { font-size:18px; margin:0; }
+header button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.5); border-radius:8px; padding:6px 10px; font-size:14px; }
+main { padding:16px; max-width:720px; margin:0 auto; }
+.card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+.patient { display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
+.patient .name { font-weight:600; font-size:17px; }
+.patient .meta { color:var(--muted); font-size:14px; margin-top:2px; }
+.badge { background:#e8eefb; color:var(--blue); border-radius:999px; padding:4px 10px; font-size:14px; font-weight:600; white-space:nowrap; }
+.badge.full { background:#fde8e8; color:var(--err); }
+button.primary { background:var(--blue); color:#fff; border:0; border-radius:10px; padding:14px; font-size:17px; width:100%; font-weight:600; }
+button.secondary { background:#fff; color:var(--blue); border:1px solid var(--blue); border-radius:10px; padding:12px; font-size:16px; width:100%; }
+button.link { background:none; border:0; color:var(--blue); font-size:15px; padding:6px 0; }
+button:disabled { opacity:.5; }
+.row { display:flex; gap:10px; }
+.row > * { flex:1; }
+label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
+input { width:100%; padding:11px; border:1px solid var(--line); border-radius:8px; font-size:16px; background:#fff; }
+.sigwrap { border:2px dashed var(--line); border-radius:10px; background:#fff; position:relative; }
+.sigwrap canvas { width:100%; height:200px; display:block; touch-action:none; }
+.sigwrap .hint { position:absolute; inset:auto 0 8px 0; text-align:center; color:#b0b7c3; font-size:14px; pointer-events:none; }
+.status { padding:10px 12px; border-radius:8px; margin:10px 0; font-size:15px; }
+.status.ok { background:#e6f4ea; color:var(--ok); }
+.status.err { background:#fde8e8; color:var(--err); }
+.status.info { background:#e8eefb; color:var(--blue); }
+table.visits { width:100%; border-collapse:collapse; font-size:14px; }
+table.visits td, table.visits th { border-bottom:1px solid var(--line); padding:6px 4px; text-align:right; }
+table.visits img { height:34px; }
+.muted { color:var(--muted); font-size:14px; }
+.hidden { display:none !important; }
+h2 { font-size:19px; margin:4px 0 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="hdr">דוחות אגף השיקום</h1>
+  <div>
+    <button id="btnBack" class="hidden">חזרה</button>
+    <button id="btnLogout" class="hidden">התנתק</button>
+  </div>
+</header>
+<main>
+  <div id="msg"></div>
+
+  <!-- Login -->
+  <section id="vLogin" class="hidden">
+    <div class="card">
+      <p>כדי להתחיל יש להתחבר עם חשבון ה-Microsoft של העסק.</p>
+      <button class="primary" id="btnLogin">התחברות</button>
+    </div>
+  </section>
+
+  <!-- Patient list -->
+  <section id="vList" class="hidden">
+    <div id="list"></div>
+    <button class="secondary" id="btnNew">+ מטופל חדש</button>
+  </section>
+
+  <!-- New / edit patient -->
+  <section id="vEdit" class="hidden">
+    <div class="card">
+      <h2 id="editTitle">מטופל חדש</h2>
+      <div class="muted">הפרטים מההפניה של אגף השיקום</div>
+      <div class="row">
+        <div><label>שם משפחה</label><input id="f_last"></div>
+        <div><label>שם פרטי</label><input id="f_first"></div>
+      </div>
+      <div class="row">
+        <div><label>ת.ז.</label><input id="f_id" inputmode="numeric"></div>
+        <div><label>מספר תיק (מ.ת.)</label><input id="f_file" inputmode="numeric"></div>
+      </div>
+      <div class="row">
+        <div><label>רחוב</label><input id="f_street"></div>
+        <div><label>יישוב</label><input id="f_city"></div>
+      </div>
+      <div class="row">
+        <div><label>מיקוד</label><input id="f_zip" inputmode="numeric"></div>
+        <div><label>טלפון</label><input id="f_phone" inputmode="tel"></div>
+      </div>
+      <div class="row">
+        <div><label>מספר פנייה</label><input id="f_ref" inputmode="numeric"></div>
+        <div><label>תאריך פנייה</label><input id="f_refdate" placeholder="20/12/2026"></div>
+      </div>
+      <div class="row">
+        <div><label>טיפולים מאושרים</label><input id="f_approved" inputmode="numeric" value="24"></div>
+        <div><label>בתוקף עד</label><input id="f_valid" placeholder="20/03/2027"></div>
+      </div>
+      <div class="row">
+        <div><label>מחוז שיקום</label><input id="f_district" value="חיפה"></div>
+        <div><label>סוג טיפול</label><input id="f_type" value="פיזיותרפיה"></div>
+      </div>
+      <br>
+      <button class="primary" id="btnSaveEdit">שמירה ויצירת דוח</button>
+    </div>
+  </section>
+
+  <!-- Patient / sign -->
+  <section id="vPatient" class="hidden">
+    <div class="card">
+      <h2 id="pName"></h2>
+      <div class="muted" id="pMeta"></div>
+      <button class="link" id="btnEditDetails">עריכת פרטים</button>
+    </div>
+
+    <div class="card">
+      <h2>טיפול היום</h2>
+      <div class="row">
+        <div><label>תאריך</label><input id="v_date"></div>
+        <div><label>סוג טיפול</label><input id="v_type"></div>
+      </div>
+      <label>חתימת המטופל</label>
+      <div class="sigwrap"><canvas id="sig"></canvas><div class="hint">חתום כאן באצבע</div></div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" id="btnClear">נקה</button>
+        <button class="primary" id="btnSaveVisit">שמור טיפול</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>טיפולים שנרשמו</h2>
+      <table class="visits"><thead><tr><th>#</th><th>תאריך</th><th>סוג</th><th>חתימה</th></tr></thead><tbody id="visitRows"></tbody></table>
+      <button class="link" id="btnUndo">מחק את הטיפול האחרון</button>
+    </div>
+
+    <div class="card">
+      <h2>סיום — חתימת מטפל</h2>
+      <div class="muted" id="therapistState">לחתימה בסיום הטיפולים, לפני השליחה לאגף השיקום.</div>
+      <div class="sigwrap" style="margin-top:8px"><canvas id="sig2"></canvas><div class="hint">חתימה וחותמת</div></div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" id="btnClear2">נקה</button>
+        <button class="primary" id="btnSaveTherapist">שמור חתימת מטפל</button>
+      </div>
+    </div>
+
+    <button class="secondary" id="btnOpenPdf">פתח את הדוח (PDF)</button>
+  </section>
+</main>
+
+<script>
+// ---------- Settings ----------
+const CLIENT_ID = "944f8f86-2fd1-47f6-a1cb-36f01b59936a";
+const TENANT_ID = "73693f53-f1a6-4616-8272-ac5ce97310f3";
+const ROOT = "אביב/עסק/אגף השיקום תיקי מטופלים";
+const DATA_FILE = "דוח-נתונים.json";
+const THERAPIST = "אביב ספושניק";
+const DISTRICT_ADDR = { "חיפה": ["רח' דוד המלך 44, חיפה", "03-7776777"] };
+const SCOPES = ["User.Read", "Files.ReadWrite"];
+const ROWS_PER_PAGE = 15;
+
+// ---------- Helpers ----------
+const $ = id => document.getElementById(id);
+function show(view) {
+  for (const v of ["vLogin","vList","vEdit","vPatient"]) $(v).classList.toggle("hidden", v !== view);
+  $("btnBack").classList.toggle("hidden", view === "vList" || view === "vLogin");
+  window.scrollTo(0,0);
+}
+function msg(text, kind="info") {
+  const el = $("msg");
+  if (!text) { el.innerHTML = ""; return; }
+  el.innerHTML = ""; const d = document.createElement("div");
+  d.className = "status " + kind; d.textContent = text; el.appendChild(d);
+}
+function today() {
+  const d = new Date();
+  return String(d.getDate()).padStart(2,"0") + "/" + String(d.getMonth()+1).padStart(2,"0") + "/" + d.getFullYear();
+}
+function folderName(p) { return (p.last + " " + p.first).trim(); }
+function pdfName(p) { return "דוח טיפולים - " + folderName(p) + ".pdf"; }
+function enc(path) { return path.split("/").map(encodeURIComponent).join("/"); }
+
+// ---------- Microsoft login ----------
+const msalApp = new msal.PublicClientApplication({
+  auth: { clientId: CLIENT_ID, authority: "https://login.microsoftonline.com/" + TENANT_ID, redirectUri: location.origin + "/" },
+  cache: { cacheLocation: "localStorage" }
+});
+let account = null;
+
+async function token() {
+  try {
+    const r = await msalApp.acquireTokenSilent({ scopes: SCOPES, account });
+    return r.accessToken;
+  } catch (e) {
+    await msalApp.acquireTokenRedirect({ scopes: SCOPES, account });
+  }
+}
+async function graph(path, opts={}) {
+  const t = await token();
+  const r = await fetch("https://graph.microsoft.com/v1.0" + path, {
+    ...opts, headers: { Authorization: "Bearer " + t, ...(opts.headers||{}) }
+  });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error("שגיאה מ-OneDrive (" + r.status + ")");
+  return r;
+}
+const itemPath = p => "/me/drive/root:/" + enc(p);
+
+async function readJson(path) {
+  const r = await graph(itemPath(path) + ":/content");
+  return r ? r.json() : null;
+}
+async function writeFile(path, body, type) {
+  await graph(itemPath(path) + ":/content", { method:"PUT", headers:{ "Content-Type": type }, body });
+}
+
+// ---------- Patient list ----------
+let patients = [];   // {folder, data}
+let current = null;  // {folder, data}
+
+async function loadList() {
+  show("vList"); msg("טוען מטופלים…");
+  const r = await graph(itemPath(ROOT) + ":/children?$select=name,folder&$top=500");
+  const items = r ? (await r.json()).value : [];
+  const folders = items.filter(i => i.folder).map(i => i.name);
+  const loaded = await Promise.all(folders.map(async f => {
+    try { const d = await readJson(ROOT + "/" + f + "/" + DATA_FILE); return d ? { folder:f, data:d } : null; }
+    catch { return null; }
+  }));
+  patients = loaded.filter(Boolean).sort((a,b) => folderName(a.data).localeCompare(folderName(b.data), "he"));
+  renderList(); msg("");
+}
+function renderList() {
+  const list = $("list"); list.innerHTML = "";
+  if (!patients.length) {
+    const c = document.createElement("div"); c.className = "card muted";
+    c.textContent = "עדיין אין מטופלים באפליקציה. לחץ על \"מטופל חדש\" כדי להוסיף לפי ההפניה.";
+    list.appendChild(c);
+  }
+  for (const p of patients) {
+    const d = p.data, n = (d.visits||[]).length, max = Number(d.approved)||0;
+    const c = document.createElement("div"); c.className = "card patient";
+    const info = document.createElement("div");
+    const nm = document.createElement("div"); nm.className = "name"; nm.textContent = folderName(d);
+    const mt = document.createElement("div"); mt.className = "meta";
+    mt.textContent = "פנייה " + (d.ref||"") + (d.valid ? " · בתוקף עד " + d.valid : "");
+    info.append(nm, mt);
+    const b = document.createElement("span"); b.className = "badge" + (max && n >= max ? " full" : "");
+    b.textContent = n + (max ? " / " + max : "") + " טיפולים";
+    c.append(info, b);
+    c.onclick = () => openPatient(p);
+    list.appendChild(c);
+  }
+}
+
+// ---------- New / edit ----------
+const FIELDS = { last:"f_last", first:"f_first", id:"f_id", file:"f_file", street:"f_street", city:"f_city",
+  zip:"f_zip", phone:"f_phone", ref:"f_ref", refdate:"f_refdate", approved:"f_approved", valid:"f_valid",
+  district:"f_district", type:"f_type" };
+let editing = null;
+function openEdit(p) {
+  editing = p;
+  $("editTitle").textContent = p ? "עריכת פרטים" : "מטופל חדש";
+  for (const [k,id] of Object.entries(FIELDS)) {
+    $(id).value = p ? (p.data[k] ?? "") : ({approved:"24", district:"חיפה", type:"פיזיותרפיה"}[k] || "");
+  }
+  show("vEdit"); msg("");
+}
+async function saveEdit() {
+  const d = editing ? { ...editing.data } : { visits: [] };
+  for (const [k,id] of Object.entries(FIELDS)) d[k] = $(id).value.trim();
+  if (!d.last || !d.first) { msg("חסר שם משפחה או שם פרטי", "err"); return; }
+  const folder = editing ? editing.folder : folderName(d);
+  $("btnSaveEdit").disabled = true; msg("שומר…");
+  try {
+    await saveAll({ folder, data:d });
+    msg("נשמר. הדוח נוצר בתיקייה \"" + folder + "\".", "ok");
+    await loadList();
+    const p = patients.find(x => x.folder === folder); if (p) openPatient(p);
+  } catch (e) { msg(e.message, "err"); }
+  $("btnSaveEdit").disabled = false;
+}
+
+// ---------- Patient screen ----------
+function openPatient(p) {
+  current = p; const d = p.data;
+  show("vPatient");
+  $("pName").textContent = folderName(d);
+  $("pMeta").textContent = "ת.ז. " + (d.id||"") + " · פנייה " + (d.ref||"") + " · " + (d.visits||[]).length + " מתוך " + (d.approved||"?") + " טיפולים";
+  $("v_date").value = today();
+  $("v_type").value = d.type || "פיזיותרפיה";
+  pad1.clear(); pad2.clear();
+  $("therapistState").textContent = d.therapistSig ? ("נחתם ב-" + d.therapistDate + ". אפשר לחתום מחדש אם צריך.") : "לחתימה בסיום הטיפולים, לפני השליחה לאגף השיקום.";
+  const tb = $("visitRows"); tb.innerHTML = "";
+  (d.visits||[]).forEach((v,i) => {
+    const tr = document.createElement("tr");
+    for (const t of [i+1, v.date, v.type]) { const td = document.createElement("td"); td.textContent = t; tr.appendChild(td); }
+    const td = document.createElement("td"); const im = new Image(); im.src = v.sig; td.appendChild(im); tr.appendChild(td);
+    tb.appendChild(tr);
+  });
+  $("btnUndo").classList.toggle("hidden", !(d.visits||[]).length);
+  msg("");
+}
+async function saveVisit() {
+  if (pad1.empty()) { msg("המטופל עדיין לא חתם", "err"); return; }
+  const d = current.data; d.visits = d.visits || [];
+  const max = Number(d.approved)||0;
+  if (max && d.visits.length >= max && !confirm("כבר נרשמו " + d.visits.length + " טיפולים מתוך " + max + " שאושרו. לשמור בכל זאת?")) return;
+  d.visits.push({ date: $("v_date").value.trim() || today(), type: $("v_type").value.trim(), count: 1, sig: pad1.data() });
+  await saveWithUi($("btnSaveVisit"), "הטיפול נשמר והדוח עודכן ב-OneDrive.");
+}
+async function saveTherapist() {
+  if (pad2.empty()) { msg("אין חתימה", "err"); return; }
+  current.data.therapistSig = pad2.data(); current.data.therapistDate = today();
+  await saveWithUi($("btnSaveTherapist"), "חתימת המטפל נשמרה. הדוח מוכן לשליחה.");
+}
+async function undoVisit() {
+  const d = current.data; if (!d.visits?.length) return;
+  const last = d.visits[d.visits.length-1];
+  if (!confirm("למחוק את הטיפול מ-" + last.date + "?")) return;
+  d.visits.pop();
+  await saveWithUi($("btnUndo"), "הטיפול האחרון נמחק והדוח עודכן.");
+}
+async function saveWithUi(btn, okText) {
+  btn.disabled = true; msg("שומר ב-OneDrive…");
+  try { await saveAll(current); openPatient(current); msg(okText, "ok"); }
+  catch (e) { msg(e.message + " — הנתונים לא נשמרו, נסה שוב.", "err"); }
+  btn.disabled = false;
+}
+async function saveAll(p) {
+  const base = ROOT + "/" + p.folder + "/";
+  await writeFile(base + DATA_FILE, JSON.stringify(p.data), "application/json");
+  const pdf = await buildPdf(p.data);
+  await writeFile(base + pdfName(p.data), pdf, "application/pdf");
+}
+async function openPdf() {
+  msg("פותח את הדוח…");
+  try {
+    const r = await graph(itemPath(ROOT + "/" + current.folder + "/" + pdfName(current.data)) + "?$select=webUrl");
+    if (!r) { msg("הדוח עדיין לא נוצר", "err"); return; }
+    const j = await r.json(); msg(""); location.href = j.webUrl;
+  } catch (e) { msg(e.message, "err"); }
+}
+
+// ---------- Signature pad ----------
+function makePad(canvas) {
+  const ctx = canvas.getContext("2d"); let drawing = false, dirty = false, last = null;
+  function resize() {
+    const r = canvas.getBoundingClientRect(), s = window.devicePixelRatio || 1;
+    if (!r.width) return;
+    canvas.width = r.width * s; canvas.height = r.height * s;
+    ctx.setTransform(s,0,0,s,0,0); ctx.lineWidth = 2.6; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#0a1a4a";
+    dirty = false;
+  }
+  const pos = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener("pointerdown", e => { drawing = true; last = pos(e); canvas.setPointerCapture(e.pointerId); e.preventDefault(); });
+  canvas.addEventListener("pointermove", e => {
+    if (!drawing) return; const p = pos(e);
+    ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p; dirty = true;
+    canvas.parentElement.querySelector(".hint").style.display = "none"; e.preventDefault();
+  });
+  const end = () => { drawing = false; };
+  canvas.addEventListener("pointerup", end); canvas.addEventListener("pointercancel", end);
+  return {
+    clear() { resize(); dirty = false; ctx.clearRect(0,0,canvas.width,canvas.height); canvas.parentElement.querySelector(".hint").style.display = ""; },
+    empty() { return !dirty; },
+    data() { return canvas.toDataURL("image/png"); }
+  };
+}
+const pad1 = makePad($("sig")), pad2 = makePad($("sig2"));
+
+// ---------- PDF (drawn on canvas, RTL handled by the browser) ----------
+const W = 1240, H = 1754, M = 95;             // A4 at 150 dpi
+const FONT = 'Arial, "Noto Sans Hebrew", "Segoe UI", sans-serif';
+function loadImg(src) { return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; }); }
+
+function txt(ctx, s, x, y, { size=22, bold=false, color="#000", align="right" } = {}) {
+  ctx.font = (bold ? "bold " : "") + size + "px " + FONT; ctx.fillStyle = color; ctx.textAlign = align; ctx.direction = "rtl";
+  ctx.fillText(s, x, y); return ctx.measureText(s).width;
+}
+function field(ctx, label, value, xRight, y, lineW, opts={}) {
+  const lw = txt(ctx, label, xRight, y, { size:22, bold:opts.bold });
+  const x0 = xRight - lw - 10, x1 = x0 - lineW;
+  if (opts.line !== false) { ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x0, y+6); ctx.lineTo(x1, y+6); ctx.stroke(); }
+  if (value) txt(ctx, value, (x0 + x1) / 2, y, { size:22, bold:true, color:"#0b3d91", align:"center" });
+  return [x1, x0];
+}
+
+async function drawPage(d, page, pages) {
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0,0,W,H);
+  const R = W - M, L = M;
+  // header
+  const addr = DISTRICT_ADDR[d.district] || ["", ""];
+  txt(ctx, "משרד הביטחון", R, 120, { size:25, bold:true });
+  txt(ctx, "מחוז שיקום: " + (d.district||""), R, 155);
+  if (addr[0]) txt(ctx, addr[0], R, 188);
+  if (addr[1]) txt(ctx, "טלפון: " + addr[1], R, 221);
+  field(ctx, "מספר פנייה:", d.ref, L + 420, 120, 230);
+  field(ctx, "תאריך:", d.refdate, L + 420, 160, 230);
+  if (pages > 1) txt(ctx, "עמוד " + (page+1) + " מתוך " + pages, L, 221, { size:18, align:"left", color:"#555" });
+  // title
+  const title = 'דו"ח ביצוע טיפולים - טיפול פיזיותרפיה - המשך טיפול';
+  const tw = txt(ctx, title, W/2, 300, { size:30, bold:true, align:"center" });
+  ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(W/2 - tw/2, 308); ctx.lineTo(W/2 + tw/2, 308); ctx.stroke();
+  // patient details
+  txt(ctx, "פרטי הזכאי/ת:", R, 370, { bold:true });
+  const top = 390, rh = 62, cw = (R - L) / 4;
+  ctx.lineWidth = 1.5; ctx.strokeRect(L, top, R - L, rh * 2);
+  ctx.beginPath(); ctx.moveTo(L, top + rh); ctx.lineTo(R, top + rh);
+  for (let i = 1; i < 4; i++) { ctx.moveTo(R - cw*i, top); ctx.lineTo(R - cw*i, top + rh*2); }
+  ctx.stroke();
+  const cells = [["שם משפחה:", d.last], ["שם פרטי:", d.first], ["ת.ז.:", d.id], ["מ.ת.:", d.file],
+                 ["רחוב:", d.street], ["יישוב:", d.city], ["מיקוד:", d.zip], ["טלפון:", d.phone]];
+  cells.forEach(([lab, val], i) => {
+    const x = R - cw*(i%4) - 12, y = top + rh*Math.floor(i/4) + 40;
+    const lw = txt(ctx, lab, x, y, { bold:true });
+    if (val) txt(ctx, val, x - lw - 10, y, { color:"#0b3d91", bold:true });
+  });
+  // visits table
+  const tTop = 560, hh = 46, rowH = 50;
+  const cols = [70, 150, 130, 250]; // מס', תאריך, מס' טיפולים, סוג הטיפול ; the rest = חתימה
+  const xs = [R]; for (const w of cols) xs.push(xs[xs.length-1] - w); xs.push(L);
+  const heads = ["מס'", "תאריך", "מס' טיפולים", "סוג הטיפול", "חתימת הזכאי"];
+  ctx.fillStyle = "#eee"; ctx.fillRect(L, tTop, R - L, hh);
+  ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+  ctx.strokeRect(L, tTop, R - L, hh + rowH * ROWS_PER_PAGE);
+  ctx.beginPath();
+  for (let i = 1; i < xs.length - 1; i++) { ctx.moveTo(xs[i], tTop); ctx.lineTo(xs[i], tTop + hh + rowH*ROWS_PER_PAGE); }
+  for (let r = 0; r < ROWS_PER_PAGE; r++) { const y = tTop + hh + rowH*r; ctx.moveTo(L, y); ctx.lineTo(R, y); }
+  ctx.stroke();
+  heads.forEach((h, i) => txt(ctx, h, (xs[i] + xs[i+1]) / 2, tTop + 31, { size:20, bold:true, align:"center" }));
+  const visits = d.visits || [];
+  for (let r = 0; r < ROWS_PER_PAGE; r++) {
+    const n = page*ROWS_PER_PAGE + r, v = visits[n], y = tTop + hh + rowH*r;
+    txt(ctx, String(n+1), (xs[0]+xs[1])/2, y + 33, { size:20, align:"center" });
+    if (!v) continue;
+    txt(ctx, v.date, (xs[1]+xs[2])/2, y + 33, { size:20, align:"center", color:"#0b3d91" });
+    txt(ctx, String(v.count||1), (xs[2]+xs[3])/2, y + 33, { size:20, align:"center", color:"#0b3d91" });
+    txt(ctx, v.type||"", (xs[3]+xs[4])/2, y + 33, { size:20, align:"center", color:"#0b3d91" });
+    const im = await loadImg(v.sig);
+    if (im) { const bw = xs[4] - xs[5] - 20, bh = rowH - 8, s = Math.min(bw/im.width, bh/im.height);
+      ctx.drawImage(im, (xs[4]+xs[5])/2 - im.width*s/2, y + 4 + (bh - im.height*s)/2, im.width*s, im.height*s); }
+  }
+  // footer
+  const fy = tTop + hh + rowH*ROWS_PER_PAGE + 45;
+  ctx.setLineDash([6,5]); ctx.beginPath(); ctx.moveTo(L, fy); ctx.lineTo(R, fy); ctx.stroke(); ctx.setLineDash([]);
+  txt(ctx, "אני החתום מטה מצהיר בזאת כי נתתי את הטיפול על פי הפירוט לעיל.", W/2, fy + 55, { bold:true, align:"center" });
+  const last = page === pages - 1;
+  field(ctx, "תאריך:", last ? (d.therapistDate||"") : "", R, fy + 140, 230);
+  const [sx1, sx0] = field(ctx, "חתימה וחותמת:", "", L + 520, fy + 140, 300);
+  if (last && d.therapistSig) { const im = await loadImg(d.therapistSig);
+    if (im) { const s = Math.min(280/im.width, 80/im.height); ctx.drawImage(im, (sx0+sx1)/2 - im.width*s/2, fy + 140 - im.height*s, im.width*s, im.height*s); } }
+  field(ctx, 'ד"ר/מטפל:', THERAPIST, R, fy + 210, 260);
+  field(ctx, "תאריך:", last ? (d.therapistDate||"") : "", L + 520, fy + 210, 300);
+  return c;
+}
+async function buildPdf(d) {
+  const pages = Math.max(1, Math.ceil((d.visits||[]).length / ROWS_PER_PAGE));
+  const doc = new jspdf.jsPDF({ unit:"mm", format:"a4" });
+  for (let p = 0; p < pages; p++) {
+    if (p) doc.addPage();
+    const c = await drawPage(d, p, pages);
+    doc.addImage(c.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, 210, 297);
+  }
+  return doc.output("blob");
+}
+
+// ---------- Wiring ----------
+$("btnLogin").onclick = () => msalApp.loginRedirect({ scopes: SCOPES });
+$("btnLogout").onclick = () => msalApp.logoutRedirect({ account });
+$("btnBack").onclick = () => { loadList().catch(e => msg(e.message, "err")); };
+$("btnNew").onclick = () => openEdit(null);
+$("btnSaveEdit").onclick = saveEdit;
+$("btnEditDetails").onclick = () => openEdit(current);
+$("btnClear").onclick = () => pad1.clear();
+$("btnClear2").onclick = () => pad2.clear();
+$("btnSaveVisit").onclick = saveVisit;
+$("btnSaveTherapist").onclick = saveTherapist;
+$("btnUndo").onclick = undoVisit;
+$("btnOpenPdf").onclick = openPdf;
+
+(async () => {
+  try {
+    await msalApp.initialize();
+    const res = await msalApp.handleRedirectPromise();
+    account = res?.account || msalApp.getAllAccounts()[0] || null;
+    if (!account) { show("vLogin"); return; }
+    $("btnLogout").classList.remove("hidden");
+    await loadList();
+  } catch (e) { show("vLogin"); msg("שגיאה בהתחברות: " + e.message, "err"); }
+})();
+</script>
+</body>
+</html>
