@@ -236,6 +236,8 @@ const P_KEYS = ["last","first","id","file","street","city","zip","phone","distri
 const R_KEYS = ["ref","refdate","approved","valid","district"];
 function dateVal(s) { const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s||""); return m ? new Date(+m[3], m[2]-1, +m[1]).getTime() : 0; }
 function monthTag(r) { const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(r.refdate||""); return m ? m[2].padStart(2,"0") + "-" + m[3] : ""; }
+function monthOf(s) { const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s||""); return m ? m[2].padStart(2,"0") + "-" + m[3] : monthOf(today()); }
+function monthVal(sub) { const m = /^(\d{2})-(\d{4})$/.exec(sub||""); return m ? (+m[2])*12 + (+m[1]) : 0; }
 function migrate(d) {
   if (!d.reports) {
     const r = { ref:d.ref||"", refdate:d.refdate||"", approved:d.approved||"", valid:d.valid||"", visits:d.visits||[],
@@ -244,12 +246,13 @@ function migrate(d) {
     d.reports = [r];
   }
   for (const r of d.reports) if (r.sub == null) r.sub = monthTag(r) || r.ref || "";
-  d.reports.sort((a,b) => dateVal(a.refdate) - dateVal(b.refdate));
+  d.reports.sort((a,b) => (monthVal(a.sub) - monthVal(b.sub)) || (dateVal(a.refdate) - dateVal(b.refdate)));
   return d;
 }
 function latest(d) { return d.reports[d.reports.length-1]; }
 function newPdfName(d, r) {
-  return "דוח טיפולים - " + folderName(d) + (monthTag(r) ? " - " + monthTag(r) : "") + (r.ref ? " - " + r.ref : "") + ".pdf";
+  const same = d.reports.some(x => x !== r && x.sub === r.sub);
+  return "דוח טיפולים - " + folderName(d) + (r.sub ? " - " + r.sub : "") + (same && r.ref ? " - " + r.ref : "") + ".pdf";
 }
 
 // ---------- Patient list ----------
@@ -283,7 +286,7 @@ function renderList() {
     const info = document.createElement("div");
     const nm = document.createElement("div"); nm.className = "name"; nm.textContent = folderName(d);
     const mt = document.createElement("div"); mt.className = "meta";
-    mt.textContent = (monthTag(r) ? "דוח " + monthTag(r) + " · " : "") + "פנייה " + (r.ref||"") + (d.reports.length > 1 ? " · " + d.reports.length + " דוחות" : "");
+    mt.textContent = (r.sub ? "דוח " + r.sub + " · " : "") + "פנייה " + (r.ref||"") + (d.reports.length > 1 ? " · " + d.reports.length + " דוחות" : "");
     info.append(nm, mt);
     const b = document.createElement("span"); b.className = "badge" + (max && n >= max ? " full" : "");
     b.textContent = n + (max ? " / " + max : "") + " טיפולים";
@@ -318,13 +321,13 @@ async function createFromReferral(f, buf, src) {
   for (const k of P_KEYS) if (f[k]) d[k] = f[k];
   d.district = d.district || "חיפה"; d.type = d.type || "פיזיותרפיה";
   if (f.ref) {
-    const dup = d.reports.findIndex(r => r.ref === f.ref);
+    const dup = d.reports.findIndex(r => r.ref === f.ref && r.sub === monthOf(today()));
     if (dup >= 0) { await loadList(); openPatient(patients.find(x => x.folder === p.folder) || p, dup);
-      msg("ההפניה " + f.ref + " כבר קיימת אצל " + folderName(d) + ". פתחתי את הדוח שלה.", "err"); return; }
+      msg("להפניה " + f.ref + " כבר יש דוח לחודש הזה אצל " + folderName(d) + ". פתחתי אותו.", "err"); return; }
   }
   const r = { ref:f.ref||"", refdate:f.refdate||"", approved:f.approved||"", valid:f.valid||"", visits:[],
               title:f.title||"", distAddr:f.distAddr||"", distPhone:f.distPhone||"", district:f.district||d.district };
-  r.pdf = newPdfName(d, r); r.sub = monthTag(r) || r.ref || "";
+  r.sub = monthOf(today()); r.pdf = newPdfName(d, r);
   d.reports.push(r); migrate(d);
   msg("יוצר תיקייה ודוח…");
   await saveAll(p, [r]);
@@ -333,16 +336,25 @@ async function createFromReferral(f, buf, src) {
     const refName = "הפניה" + (monthTag(r) ? " - " + monthTag(r) : "") + (r.ref ? " - " + r.ref : "") + ".pdf";
     try {
       const refDir = ROOT + "/" + p.folder + (r.sub ? "/" + r.sub : "");
+      r.refFile = (r.sub ? r.sub + "/" : "") + refName;
       if (src.file) await writeFile(refDir + "/" + refName, buf, "application/pdf");
       else if (src.item) await moveToFolder(src.item.id, refDir, refName);
       note = " ההפניה נשמרה בתיקייה.";
     } catch { note = " (את ההפניה לא הצלחתי לשמור בתיקייה — אפשר להעביר ידנית.)"; }
   }
+  await writeFile(ROOT + "/" + p.folder + "/" + DATA_FILE, JSON.stringify(d), "application/json");
   pendingRef = null;
   await loadList();
   const np = patients.find(x => x.folder === p.folder);
   if (np) openPatient(np, np.data.reports.findIndex(x => x.pdf === r.pdf));
-  msg((isNew ? "מטופל חדש הוקם: " : "נוסף דוח חדש ל") + folderName(d) + (monthTag(r) ? " (" + monthTag(r) + ")" : "") + "." + note, "ok");
+  msg((isNew ? "מטופל חדש הוקם: " : "נוסף דוח חדש ל") + folderName(d) + (r.sub ? " (" + r.sub + ")" : "") + "." + note, "ok");
+}
+let newMonthFrom = null;
+async function copyInto(filePath, folderPath) {
+  const f = await (await graph(itemPath(filePath) + "?$select=id,parentReference")).json();
+  const t = await (await graph(itemPath(folderPath) + "?$select=id")).json();
+  await graph("/me/drive/items/" + f.id + "/copy?@microsoft.graph.conflictBehavior=replace", { method:"POST", headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ parentReference: { driveId: f.parentReference.driveId, id: t.id } }) });
 }
 async function moveToFolder(itemId, folderPath, newName) {
   const r = await graph(itemPath(folderPath) + "?$select=id");
@@ -503,11 +515,26 @@ function openPatient(p, idx) {
 }
 async function saveVisit() {
   if (pad1.empty()) { msg("המטופל עדיין לא חתם", "err"); return; }
-  const r = rep(); r.visits = r.visits || [];
+  const vdate = $("v_date").value.trim() || today(), mt = monthOf(vdate), d = current.data;
+  let r = rep();
+  if (r.sub !== mt) {
+    const ex = d.reports.findIndex(x => x.ref === r.ref && x.sub === mt);
+    if (ex >= 0) curIdx = ex;
+    else {
+      if (!confirm("זה טיפול ראשון בחודש " + mt + ". לפתוח דוח חדש לחודש הזה לפי אותה הפניה (" + (r.ref || "-") + ")?")) return;
+      const nr = { visits: [], sub: mt };
+      for (const k of ["ref","refdate","approved","valid","title","distAddr","distPhone","district","refFile"]) if (r[k] != null) nr[k] = r[k];
+      nr.pdf = newPdfName(d, nr); d.reports.push(nr); migrate(d); curIdx = d.reports.indexOf(nr);
+      newMonthFrom = r;
+    }
+    r = rep();
+  }
+  r.visits = r.visits || [];
+  const used = d.reports.filter(x => x.ref === r.ref).reduce((n, x) => n + (x.visits||[]).length, 0);
   const max = Number(r.approved)||0;
-  if (max && r.visits.length >= max && !confirm("כבר נרשמו " + r.visits.length + " טיפולים מתוך " + max + " שאושרו בהפניה הזו. לשמור בכל זאת?")) return;
-  if (r.valid && dateVal($("v_date").value) > dateVal(r.valid) && !confirm("ההפניה בתוקף עד " + r.valid + ". לשמור בכל זאת?")) return;
-  r.visits.push({ date: $("v_date").value.trim() || today(), type: $("v_type").value.trim(), count: 1, sig: pad1.data() });
+  if (max && used >= max && !confirm("כבר נרשמו " + used + " טיפולים מתוך " + max + " שאושרו בהפניה הזו. לשמור בכל זאת?")) return;
+  if (r.valid && dateVal(vdate) > dateVal(r.valid) && !confirm("ההפניה בתוקף עד " + r.valid + ". לשמור בכל זאת?")) return;
+  r.visits.push({ date: vdate, type: $("v_type").value.trim(), count: 1, sig: pad1.data() });
   await saveWithUi($("btnSaveVisit"), "הטיפול נשמר והדוח עודכן ב-OneDrive.");
 }
 async function saveTherapist() {
@@ -524,7 +551,11 @@ async function undoVisit() {
 }
 async function saveWithUi(btn, okText) {
   btn.disabled = true; msg("שומר ב-OneDrive…");
-  try { await saveAll(current, [rep()]); openPatient(current, curIdx); msg(okText, "ok"); }
+  try {
+    await saveAll(current, [rep()]);
+    if (newMonthFrom) { const src = newMonthFrom; newMonthFrom = null;
+      if (src.refFile) try { await copyInto(ROOT + "/" + current.folder + "/" + src.refFile, ROOT + "/" + current.folder + "/" + rep().sub); okText += " נפתח דוח חדש לחודש " + rep().sub + " וההפניה הועתקה אליו."; } catch {} }
+    openPatient(current, curIdx); msg(okText, "ok"); }
   catch (e) { msg(e.message + " — הנתונים לא נשמרו, נסה שוב.", "err"); }
   btn.disabled = false;
 }
