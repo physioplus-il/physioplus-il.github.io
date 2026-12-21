@@ -285,6 +285,7 @@ async function saveEdit() {
   for (const [k,id] of Object.entries(FIELDS)) d[k] = $(id).value.trim();
   if (!d.last || !d.first) { msg("חסר שם משפחה או שם פרטי", "err"); return; }
   const folder = editing ? editing.folder : folderName(d);
+  if (!editing && await readJson(ROOT + "/" + folder + "/" + DATA_FILE).catch(() => null)) { msg("המטופל \"" + folder + "\" כבר קיים באפליקציה. פתח אותו מהרשימה ובחר \"עריכת פרטים\".", "err"); return; }
   $("btnSaveEdit").disabled = true; msg("שומר…");
   try {
     await saveAll({ folder, data:d });
