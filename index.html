@@ -243,6 +243,7 @@ function migrate(d) {
     for (const k of ["ref","refdate","approved","valid","visits","therapistSig","therapistDate"]) delete d[k];
     d.reports = [r];
   }
+  for (const r of d.reports) if (r.sub == null) r.sub = monthTag(r) || r.ref || "";
   d.reports.sort((a,b) => dateVal(a.refdate) - dateVal(b.refdate));
   return d;
 }
@@ -323,7 +324,7 @@ async function createFromReferral(f, buf, src) {
   }
   const r = { ref:f.ref||"", refdate:f.refdate||"", approved:f.approved||"", valid:f.valid||"", visits:[],
               title:f.title||"", distAddr:f.distAddr||"", distPhone:f.distPhone||"", district:f.district||d.district };
-  r.pdf = newPdfName(d, r);
+  r.pdf = newPdfName(d, r); r.sub = monthTag(r) || r.ref || "";
   d.reports.push(r); migrate(d);
   msg("יוצר תיקייה ודוח…");
   await saveAll(p, [r]);
@@ -331,8 +332,9 @@ async function createFromReferral(f, buf, src) {
   if (src) {
     const refName = "הפניה" + (monthTag(r) ? " - " + monthTag(r) : "") + (r.ref ? " - " + r.ref : "") + ".pdf";
     try {
-      if (src.file) await writeFile(ROOT + "/" + p.folder + "/" + refName, buf, "application/pdf");
-      else if (src.item) await moveToFolder(src.item.id, ROOT + "/" + p.folder, refName);
+      const refDir = ROOT + "/" + p.folder + (r.sub ? "/" + r.sub : "");
+      if (src.file) await writeFile(refDir + "/" + refName, buf, "application/pdf");
+      else if (src.item) await moveToFolder(src.item.id, refDir, refName);
       note = " ההפניה נשמרה בתיקייה.";
     } catch { note = " (את ההפניה לא הצלחתי לשמור בתיקייה — אפשר להעביר ידנית.)"; }
   }
@@ -532,13 +534,13 @@ async function saveAll(p, reports) {
   for (const r of reports) {
     if (!r.pdf) r.pdf = newPdfName(p.data, r);
     const pdf = await buildPdf({ ...p.data, ...r });
-    await writeFile(base + r.pdf, pdf, "application/pdf");
+    await writeFile(base + (r.sub ? r.sub + "/" : "") + r.pdf, pdf, "application/pdf");
   }
 }
 async function openPdf() {
   msg("פותח את הדוח…");
   try {
-    const r = await graph(itemPath(ROOT + "/" + current.folder + "/" + rep().pdf) + "?$select=webUrl");
+    const r = await graph(itemPath(ROOT + "/" + current.folder + "/" + (rep().sub ? rep().sub + "/" : "") + rep().pdf) + "?$select=webUrl");
     if (!r) { msg("הדוח עדיין לא נוצר", "err"); return; }
     const j = await r.json(); msg(""); location.href = j.webUrl;
   } catch (e) { msg(e.message, "err"); }
